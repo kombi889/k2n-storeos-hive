@@ -1,0 +1,150 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>Display - Hive Café</title>
+  <link rel="stylesheet" href="shared.css">
+  <style>
+    body { background-color: #000; }
+    .display-panel { width: 100vw; height: 100vh; border-radius: 0; padding: 40px; display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 30px; }
+    .card { background: rgba(255,255,255,0.05); border: 1px solid var(--glass-border); border-radius: 16px; padding: 24px; text-align: center; }
+    .card h2 { color: var(--honey-gold); margin-bottom: 20px; }
+    .stat-number { font-size: 3rem; font-weight: bold; margin: 10px 0; color: #fff; }
+    
+    /* Animation for activity */
+    .bee-activity { font-size: 4rem; animation: bounce 2s infinite; }
+    @keyframes bounce { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-15px); } }
+    
+    /* Announcement Modal overlay */
+    #announcement-modal { display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.8); z-index: 100; justify-content: center; align-items: center; }
+    .modal-content { background: var(--panel-bg); border: 2px solid var(--honey-gold); padding: 50px; border-radius: 20px; text-align: center; max-width: 800px; }
+    .modal-content h1 { font-size: 2.5rem; margin-bottom: 30px; color: #fff; }
+    .vote-btn { font-size: 1.5rem; padding: 20px 40px; margin: 10px; }
+    
+    /* Review ticker */
+    .review-ticker { margin-top: 20px; padding: 15px; background: rgba(16, 185, 129, 0.1); border-left: 4px solid var(--success-green); text-align: left; }
+  </style>
+</head>
+<body>
+  <div class="glass-panel display-panel">
+    <!-- Left: Activity -->
+    <div class="card">
+      <h2>🐝 Hive Activity</h2>
+      <div id="activity-icon" class="bee-activity">☕</div>
+      <h3 id="activity-text" style="margin-top:20px; color:#fff;">대기 중...</h3>
+    </div>
+
+    <!-- Middle: Live Feed -->
+    <div class="card" style="display: flex; flex-direction: column;">
+      <h2>📢 Live Feed</h2>
+      <div id="live-feed" style="flex:1; overflow:hidden; display:flex; flex-direction:column; gap:10px;">
+        <!-- Feeds go here -->
+      </div>
+    </div>
+
+    <!-- Right: Stats -->
+    <div class="card">
+      <h2>🏆 Today's Record</h2>
+      <div style="margin-bottom: 30px;">
+        <p style="color: var(--text-secondary)">오늘의 주문</p>
+        <div class="stat-number" id="stat-orders">0</div>
+      </div>
+      <div>
+        <p style="color: var(--text-secondary)">고객 만족도</p>
+        <div class="stat-number" style="color: var(--honey-gold);" id="stat-rating">⭐ 5.0</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Announcement & Vote Modal -->
+  <div id="announcement-modal">
+    <div class="modal-content">
+      <h1 id="ann-message">공지 메시지</h1>
+      <div id="ann-options"></div>
+      <p style="margin-top: 20px; color: var(--text-secondary);" id="ann-results"></p>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = 'http://localhost:8000/api';
+    const ws = new WebSocket('ws://localhost:8000/ws/storeos/events/');
+    let currentAnnId = null;
+
+    ws.onmessage = (e) => {
+      const data = JSON.parse(e.data);
+      console.log('WS Event:', data);
+      
+      if (data.type === 'device_update' && data.data.device === 'coffee_machine') {
+        document.getElementById('activity-icon').innerText = data.data.state.status === 'brewing' ? '⚙️' : '✅';
+        document.getElementById('activity-text').innerText = data.data.state.status === 'brewing' ? '커피 제조 중...' : '커피 완성!';
+      }
+      
+      if (data.type === 'order_confirmed') {
+        const el = document.getElementById('stat-orders');
+        el.innerText = parseInt(el.innerText) + 1;
+      }
+
+      if (data.type === 'announcement') {
+        showAnnouncement(data.data.id, data.data.message, data.data.options);
+      }
+
+      if (data.type === 'vote_update') {
+        updateVoteResults(data.data.votes);
+      }
+
+      if (data.type === 'display_review') {
+        addFeed(`<div class="review-ticker"><b>고객 한마디</b><br>"${data.data.text}" (⭐${data.data.rating})</div>`);
+      }
+    };
+
+    function addFeed(html) {
+      const feed = document.getElementById('live-feed');
+      feed.innerHTML = html + feed.innerHTML;
+      if (feed.children.length > 3) feed.removeChild(feed.lastChild);
+    }
+
+    function showAnnouncement(id, msg, options) {
+      currentAnnId = id;
+      document.getElementById('ann-message').innerText = msg;
+      
+      const optsDiv = document.getElementById('ann-options');
+      optsDiv.innerHTML = '';
+      document.getElementById('ann-results').innerText = '';
+
+      if (options && options.length > 0) {
+        options.forEach(opt => {
+          const btn = document.createElement('button');
+          btn.className = 'vote-btn';
+          btn.innerText = opt;
+          btn.onclick = () => submitVote(opt);
+          optsDiv.appendChild(btn);
+        });
+      }
+      
+      const modal = document.getElementById('announcement-modal');
+      modal.style.display = 'flex';
+      
+      // Auto close after 15 seconds
+      setTimeout(() => { modal.style.display = 'none'; }, 15000);
+    }
+
+    async function submitVote(option) {
+      const res = await fetch(`${API_BASE}/display/vote`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ announcement_id: currentAnnId, option: option })
+      });
+      const data = await res.json();
+      updateVoteResults(data.votes);
+    }
+
+    function updateVoteResults(votes) {
+      let resText = '현재 의견: ';
+      for (const [opt, count] of Object.entries(votes)) {
+        resText += `${opt}(${count}명) `;
+      }
+      document.getElementById('ann-results').innerText = resText;
+    }
+  </script>
+</body>
+</html>

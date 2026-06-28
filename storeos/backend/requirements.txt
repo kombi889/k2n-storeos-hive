@@ -8,3 +8,5 @@ python-dotenv>=1.0
 ollama>=0.1
 pillow>=10.0
 uvicorn[standard]>=0.20
+django-cors-headers>=4.0
+requests>=2.31

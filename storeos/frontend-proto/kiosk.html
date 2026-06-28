@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>Kiosk - Hive Café</title>
+  <link rel="stylesheet" href="shared.css">
+  <style>
+    .kiosk-panel { width: 400px; height: 800px; }
+    .menu-card { background: rgba(0,0,0,0.3); border-radius: 8px; padding: 12px; margin-top: 8px; }
+    .menu-item { display: flex; justify-content: space-between; margin-bottom: 8px; }
+  </style>
+</head>
+<body>
+  <div class="glass-panel kiosk-panel">
+    <div class="header">
+      <h1>🐝 Hive Kiosk</h1>
+      <span id="weather-info" style="font-size: 0.9em; color: var(--text-secondary);"></span>
+    </div>
+    
+    <div class="chat-container" id="chat-box">
+      <div class="msg agent">안녕하세요! 여왕벌님 👑 무엇을 도와드릴까요?</div>
+    </div>
+
+    <div class="input-area">
+      <input type="text" id="chat-input" placeholder="메시지를 입력하세요... (예: 너무 더워요)" autocomplete="off">
+      <button onclick="sendMessage()">전송</button>
+    </div>
+  </div>
+
+  <script>
+    const SESSION_ID = 'session_' + Math.floor(Math.random() * 10000);
+    const API_BASE = 'http://localhost:8000/api';
+    let currentOrderId = null;
+
+    // Fetch initial context
+    fetch(`${API_BASE}/context`)
+      .then(r => r.json())
+      .then(data => {
+        document.getElementById('weather-info').innerText = `${data.weather_icon} ${data.temperature}°C`;
+      });
+
+    // WebSocket for realtime updates
+    const ws = new WebSocket('ws://localhost:8000/ws/storeos/events/');
+    ws.onmessage = (e) => {
+      const data = JSON.parse(e.data);
+      if (data.type === 'order_complete' && data.order_id === currentOrderId) {
+        addMessage('agent', '☕ 커피 완성! 픽업대에서 수령해주세요. 맛이 어떠셨는지 한마디 남겨주시면 🍯 50포인트를 드립니다!');
+      } else if (data.type === 'seat_recommend') {
+        addMessage('agent', `${data.reason}`);
+      }
+    };
+
+    function addMessage(sender, text, htmlContent = '') {
+      const box = document.getElementById('chat-box');
+      const msg = document.createElement('div');
+      msg.className = `msg ${sender}`;
+      msg.innerText = text;
+      if (htmlContent) msg.innerHTML += htmlContent;
+      box.appendChild(msg);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function sendMessage() {
+      const input = document.getElementById('chat-input');
+      const text = input.value.trim();
+      if (!text) return;
+      
+      addMessage('user', text);
+      input.value = '';
+
+      try {
+        const res = await fetch(`${API_BASE}/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text, session_id: SESSION_ID })
+        });
+        const data = await res.json();
+        
+        let html = '';
+        if (data.type === 'menu') {
+          html = `<div class="menu-card">아메리카노 3000원<br>카페라떼 4000원</div>`;
+        } else if (data.type === 'recommend') {
+          html = `<div class="menu-card"><b>${data.data.recommended_items[0].name}</b> 추천!</div>`;
+        } else if (data.type === 'order_preview') {
+          const itemsStr = data.data.map(i => `${i.item_name} x${i.quantity}`).join('<br>');
+          html = `<div class="menu-card">${itemsStr}<br><br><button onclick="placeOrder('${JSON.stringify(data.data).replace(/"/g, '&quot;')}')">주문하기</button></div>`;
+        }
+
+        addMessage('agent', data.message, html);
+
+      } catch (e) {
+        addMessage('agent', '서버 통신 오류가 발생했습니다.');
+      }
+    }
+
+    // Enter key support
+    document.getElementById('chat-input').addEventListener('keypress', function (e) {
+      if (e.key === 'Enter') sendMessage();
+    });
+
+    // Handle Order
+    window.placeOrder = async function(itemsStr) {
+      const items = JSON.parse(itemsStr);
+      const res = await fetch(`${API_BASE}/orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items, session_id: SESSION_ID })
+      });
+      const data = await res.json();
+      currentOrderId = data.order_id;
+      
+      addMessage('user', '주문할게요');
+      addMessage('agent', `결제 금액은 ${data.total_price}원입니다.`, `<br><button onclick="confirmOrder(${data.order_id})">결제하기</button>`);
+    };
+
+    window.confirmOrder = async function(orderId) {
+      addMessage('user', '결제 완료');
+      const res = await fetch(`${API_BASE}/orders/${orderId}/confirm`, { method: 'POST' });
+      const data = await res.json();
+      addMessage('agent', data.message);
+    };
+  </script>
+</body>
+</html>

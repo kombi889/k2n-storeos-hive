@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>Keeper Chat - Hive</title>
+  <link rel="stylesheet" href="shared.css">
+  <style>
+    .keeper-panel { width: 400px; height: 800px; border-color: var(--accent-blue); }
+    .header h1 { color: var(--accent-blue); }
+    button { background-color: var(--accent-blue); }
+    button:hover { background-color: #2563eb; }
+    
+    .msg.agent { background-color: rgba(59, 130, 246, 0.15); border-color: rgba(59, 130, 246, 0.3); }
+    
+    .alert-card { background: rgba(239, 68, 68, 0.2); border: 1px solid var(--error-red); padding: 12px; border-radius: 8px; margin-top: 8px; }
+    .alert-card h4 { color: #fca5a5; margin-bottom: 5px; }
+  </style>
+</head>
+<body>
+  <div class="glass-panel keeper-panel">
+    <div class="header">
+      <h1>🛡 Hive Keeper</h1>
+      <span style="font-size: 0.9em; color: var(--success-green);">● Online</span>
+    </div>
+    
+    <div class="chat-container" id="chat-box">
+      <div class="msg agent">벌집지기님 접속을 환영합니다. 매장 알림을 대기 중입니다.</div>
+    </div>
+
+    <div class="input-area">
+      <input type="text" id="chat-input" placeholder="명령어 입력... (예: 25도로 해줘)" autocomplete="off">
+      <button onclick="sendMessage()">전송</button>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = 'http://localhost:8000/api';
+    const ws = new WebSocket('ws://localhost:8000/ws/storeos/events/');
+
+    ws.onmessage = (e) => {
+      const data = JSON.parse(e.data);
+      
+      if (data.type === 'manager_alert') {
+        const d = data.data;
+        const html = `
+          <div class="alert-card">
+            <h4>🚨 고객 불만: ${d.type}</h4>
+            <p>원본: "${d.customer_message || '내용 없음'}"</p>
+            <p style="margin-top:8px; color: var(--accent-blue);">💡 AI 제안: ${d.suggested_action}</p>
+          </div>
+        `;
+        addMessage('agent', '새로운 매장 알림이 있습니다.', html);
+      }
+      
+      if (data.type === 'device_update') {
+        addMessage('agent', `⚙️ ${data.data.device} 상태 업데이트됨: ${JSON.stringify(data.data.state)}`);
+      }
+    };
+
+    function addMessage(sender, text, htmlContent = '') {
+      const box = document.getElementById('chat-box');
+      const msg = document.createElement('div');
+      msg.className = `msg ${sender}`;
+      msg.innerText = text;
+      if (htmlContent) msg.innerHTML += htmlContent;
+      box.appendChild(msg);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    async function sendMessage() {
+      const input = document.getElementById('chat-input');
+      const text = input.value.trim();
+      if (!text) return;
+      
+      addMessage('user', text);
+      input.value = '';
+
+      try {
+        const res = await fetch(`${API_BASE}/manager/chat`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text })
+        });
+        const data = await res.json();
+        addMessage('agent', data.message);
+      } catch (e) {
+        addMessage('agent', '서버 통신 오류가 발생했습니다.');
+      }
+    }
+
+    document.getElementById('chat-input').addEventListener('keypress', function (e) {
+      if (e.key === 'Enter') sendMessage();
+    });
+  </script>
+</body>
+</html>

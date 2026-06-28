@@ -1,164 +1,156 @@
-import json
 from typing import List, Dict, Any
-from decimal import Decimal
+import subprocess
+from ninja import NinjaAPI, Schema
 from django.shortcuts import get_object_or_404
-from ninja import NinjaAPI, Schema, UploadedFile, Form
-from db_models.models import Order, OrderItem, CameraSnapshot, DeviceState, EventLog
+from django.db.models import Sum
+from db_models.models import Order, OrderItem, CustomerSession, DashboardAnnouncement, ManagerAlert, AITokenUsage
+from agents.orchestrator import MainOrchestrator
+from api.menu import MENU_ITEMS
 
-api = NinjaAPI(title="K2N StoreOS API", version="1.0.0")
+api = NinjaAPI()
+orchestrator = MainOrchestrator()
 
-# --- Schemas ---
+# ─── Schemas ───────────────────────────────────────────────
+
+class ChatRequest(Schema):
+    text: str
+    session_id: str = "default-session"
+
+class ManagerChatRequest(Schema):
+    text: str
 
 class OrderItemSchema(Schema):
     item_name: str
     quantity: int
-    price: float
+    price: int
 
-class CreateOrderSchema(Schema):
+class OrderRequest(Schema):
     items: List[OrderItemSchema]
+    session_id: str = "default-session"
 
-class OrderResponseSchema(Schema):
-    id: int
-    created_at: str
-    status: str
-    total_price: float
-    items: List[Dict[str, Any]]
+class VoteRequest(Schema):
+    announcement_id: int
+    option: str
 
-class DeviceStateSchema(Schema):
-    device_name: str
-    status: str
-    telemetry: Dict[str, Any] = {}
+# ─── Endpoints ──────────────────────────────────────────────
 
-class DeviceStateResponseSchema(Schema):
-    device_name: str
-    status: str
-    telemetry: Dict[str, Any]
-    updated_at: str
+@api.get("/context")
+def get_context(request):
+    """현재 날짜, 시간대, 날씨 등의 컨텍스트 반환"""
+    return orchestrator.context_agent.get_context()
 
-class SnapshotResponseSchema(Schema):
-    id: int
-    camera_id: int
-    timestamp: str
-    image_url: str
-    vlm_analysis: Dict[str, Any]
+@api.get("/menu")
+def get_menu(request):
+    """메뉴 목록 반환"""
+    return {"items": MENU_ITEMS}
 
-# --- Routes ---
+@api.post("/chat")
+def customer_chat(request, payload: ChatRequest):
+    """고객(키오스크) 채팅 입력 처리"""
+    response = orchestrator.handle_customer_chat(payload.text, payload.session_id)
+    return response
 
-@api.post("/orders", response=OrderResponseSchema)
-def create_order(request, data: CreateOrderSchema):
-    total = Decimal(0.0)
-    order = Order.objects.create(status='pending')
+@api.post("/manager/chat")
+def manager_chat(request, payload: ManagerChatRequest):
+    """벌집지기 채팅 입력 처리"""
+    response = orchestrator.handle_manager_chat(payload.text)
+    return response
+
+@api.post("/orders")
+def create_order(request, payload: OrderRequest):
+    """결제 대기 주문 생성"""
+    total = sum([item.quantity * item.price for item in payload.items])
+    order = Order.objects.create(total_price=total, status='pending')
     
-    order_items = []
-    for item in data.items:
-        item_total = Decimal(item.price) * item.quantity
-        total += item_total
+    for item in payload.items:
         OrderItem.objects.create(
             order=order,
             item_name=item.item_name,
             quantity=item.quantity,
-            price=Decimal(item.price)
+            price=item.price
         )
-    
-    order.total_price = total
-    order.save()
-    
-    # Log event
-    EventLog.objects.create(
-        level='info',
-        source='api',
-        message=f"Created Order #{order.id} with total price {total}"
-    )
-    
-    # Format response
-    items_data = [{"item_name": i.item_name, "quantity": i.quantity, "price": float(i.price)} for i in order.items.all()]
+    return {"order_id": order.id, "status": order.status, "total_price": total}
+
+@api.post("/orders/{order_id}/confirm")
+def confirm_order(request, order_id: int):
+    """결제 완료 및 커피 머신/좌석 분석 태스크 트리거"""
+    orchestrator.handle_order_confirmed(order_id)
+    return {"status": "confirmed", "message": "결제가 완료되었습니다. 커피를 준비할게요 🐝"}
+
+@api.get("/display/feed")
+def get_display_feed(request):
+    """매장 디스플레이용 최신 데이터 반환 (게이미피케이션, 공지, 통계)"""
+    active_ann = DashboardAnnouncement.objects.filter(is_active=True).first()
+    ann_data = None
+    if active_ann:
+        ann_data = {
+            "id": active_ann.id,
+            "message": active_ann.message,
+            "options": active_ann.vote_options,
+            "votes": active_ann.votes
+        }
+
     return {
-        "id": order.id,
-        "created_at": order.created_at.isoformat(),
-        "status": order.status,
-        "total_price": float(order.total_price),
-        "items": items_data
+        "announcement": ann_data,
+        "stats": {
+            "total_orders": Order.objects.count(),
+            # 임시 Mock 데이터 (게이미피케이션)
+            "best_menu": "아이스 아메리카노",
+            "rating": 4.5
+        }
     }
 
-@api.get("/orders/{order_id}", response=OrderResponseSchema)
-def get_order(request, order_id: int):
-    order = get_object_or_404(Order, id=order_id)
-    items_data = [{"item_name": i.item_name, "quantity": i.quantity, "price": float(i.price)} for i in order.items.all()]
-    return {
-        "id": order.id,
-        "created_at": order.created_at.isoformat(),
-        "status": order.status,
-        "total_price": float(order.total_price),
-        "items": items_data
-    }
+@api.post("/display/vote")
+def submit_vote(request, payload: VoteRequest):
+    """디스플레이에 뜬 공지에 대한 고객 투표"""
+    ann = get_object_or_404(DashboardAnnouncement, id=payload.announcement_id)
+    votes = ann.votes or {}
+    opt = payload.option
+    votes[opt] = votes.get(opt, 0) + 1
+    ann.votes = votes
+    ann.save()
+    
+    # 투표 결과 브로드캐스트
+    orchestrator.broadcast("vote_update", {"announcement_id": ann.id, "votes": votes})
+    return {"status": "success", "votes": votes}
 
-@api.post("/snapshots", response=SnapshotResponseSchema)
-def upload_snapshot(
-    request, 
-    camera_id: int = Form(...), 
-    vlm_analysis_str: str = Form("{}"), 
-    image_file: UploadedFile = Form(...)
-):
+def get_gpu_status():
     try:
-        analysis_data = json.loads(vlm_analysis_str)
-    except json.JSONDecodeError:
-        analysis_data = {"error": "Invalid JSON format for vlm_analysis_str"}
+        result = subprocess.run(
+            ['nvidia-smi', '--query-gpu=utilization.gpu,memory.used,memory.total', '--format=csv,noheader,nounits'],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True
+        )
+        if result.returncode == 0 and result.stdout.strip():
+            parts = result.stdout.strip().split('\n')[0].split(',')
+            return {
+                "utilization": int(parts[0].strip()),
+                "memory_used": int(parts[1].strip()),
+                "memory_total": int(parts[2].strip())
+            }
+    except Exception:
+        pass
+    return {"utilization": 0, "memory_used": 0, "memory_total": 8192}
 
-    snapshot = CameraSnapshot.objects.create(
-        camera_id=camera_id,
-        image_file=image_file,
-        vlm_analysis=analysis_data
+@api.get("/manager/status")
+def get_manager_status(request):
+    """벌집지기 대시보드용 현황"""
+    pending_alerts = ManagerAlert.objects.filter(status='pending').count()
+    
+    # LLM Token Usage
+    token_stats = AITokenUsage.objects.aggregate(
+        total_q=Sum('total_queries'),
+        total_p=Sum('total_prompt_tokens'),
+        total_e=Sum('total_eval_tokens')
     )
-
-    EventLog.objects.create(
-        level='info',
-        source='VisionAgent',
-        message=f"Uploaded snapshot for camera {camera_id} - analysis: {vlm_analysis_str}"
-    )
-
-    return {
-        "id": snapshot.id,
-        "camera_id": snapshot.camera_id,
-        "timestamp": snapshot.timestamp.isoformat(),
-        "image_url": snapshot.image_file.url,
-        "vlm_analysis": snapshot.vlm_analysis
+    ai_metrics = {
+        "total_queries": token_stats['total_q'] or 0,
+        "total_tokens": (token_stats['total_p'] or 0) + (token_stats['total_e'] or 0)
     }
 
-@api.get("/snapshots", response=List[SnapshotResponseSchema])
-def list_snapshots(request):
-    snapshots = CameraSnapshot.objects.all()[:50]
-    result = []
-    for snapshot in snapshots:
-        result.append({
-            "id": snapshot.id,
-            "camera_id": snapshot.camera_id,
-            "timestamp": snapshot.timestamp.isoformat(),
-            "image_url": snapshot.image_file.url if snapshot.image_file else "",
-            "vlm_analysis": snapshot.vlm_analysis
-        })
-    return result
-
-@api.post("/devices/status", response=DeviceStateResponseSchema)
-def update_device_status(request, data: DeviceStateSchema):
-    state, created = DeviceState.objects.get_or_create(
-        device_name=data.device_name,
-        defaults={"status": data.status, "telemetry": data.telemetry}
-    )
-    if not created:
-        state.status = data.status
-        state.telemetry = data.telemetry
-        state.save()
-
-    # Log device change
-    EventLog.objects.create(
-        level='info',
-        source='DeviceAgent',
-        message=f"Device '{data.device_name}' status changed to '{data.status}'"
-    )
-
     return {
-        "device_name": state.device_name,
-        "status": state.status,
-        "telemetry": state.telemetry,
-        "updated_at": state.updated_at.isoformat()
+        "active_sessions": CustomerSession.objects.filter(ended_at__isnull=True).count(),
+        "today_orders": Order.objects.filter(status='confirmed').count(),
+        "pending_alerts": pending_alerts,
+        "gpu": get_gpu_status(),
+        "ai": ai_metrics
     }

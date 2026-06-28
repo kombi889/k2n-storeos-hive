@@ -1,0 +1,135 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>Dashboard - Hive Keeper</title>
+  <link rel="stylesheet" href="shared.css">
+  <style>
+    .dashboard-panel { width: 1200px; height: 800px; display: flex; flex-direction: row; }
+    .sidebar { width: 300px; border-right: 1px solid var(--glass-border); padding: 20px; display: flex; flex-direction: column; gap: 20px; }
+    .main-area { flex: 1; padding: 20px; display: flex; flex-direction: column; }
+    
+    .stat-box { background: rgba(0,0,0,0.3); padding: 15px; border-radius: 8px; }
+    .stat-box h3 { font-size: 0.9rem; color: var(--text-secondary); margin-bottom: 5px; }
+    .stat-box .val { font-size: 1.5rem; color: #fff; font-weight: bold; }
+    
+    .log-container { flex: 1; background: #000; color: #0f0; font-family: monospace; padding: 15px; overflow-y: auto; border-radius: 8px; font-size: 0.9rem; }
+    .log-line { margin-bottom: 5px; border-bottom: 1px solid #111; padding-bottom: 2px; }
+    .log-line.alert { color: var(--error-red); }
+    .log-line.device { color: var(--accent-blue); }
+  </style>
+</head>
+<body>
+  <div class="glass-panel dashboard-panel">
+    
+    <!-- Sidebar: Status -->
+    <div class="sidebar">
+      <h2 style="color: var(--honey-gold);">🛡 Hive Dashboard</h2>
+      <div class="stat-box">
+        <h3>오늘 총 주문</h3>
+        <div class="val" id="stat-orders">0</div>
+      </div>
+      <div class="stat-box">
+        <h3>활성 세션 (고객 수)</h3>
+        <div class="val" id="stat-sessions">0</div>
+      </div>
+      <div class="stat-box">
+        <h3>처리 대기 알림</h3>
+        <div class="val" id="stat-alerts" style="color: var(--error-red);">0</div>
+      </div>
+      
+      <div class="stat-box" style="border: 1px solid var(--accent-blue);">
+        <h3 style="color: var(--accent-blue);">GPU 상태</h3>
+        <div class="val" style="font-size: 1.1rem;" id="stat-gpu">0% / 0MB</div>
+      </div>
+      <div class="stat-box" style="border: 1px solid var(--success-green);">
+        <h3 style="color: var(--success-green);">AI 토큰 사용량</h3>
+        <div class="val" style="font-size: 1.1rem;" id="stat-ai">0 질의 / 0 토큰</div>
+      </div>
+      
+      <div style="margin-top: auto;">
+        <button style="width:100%" onclick="window.open('keeper.html', '_blank')">💬 벌집지기 채팅 열기</button>
+      </div>
+    </div>
+
+    <!-- Main: Terminal Log -->
+    <div class="main-area">
+      <h2 style="margin-bottom: 15px;">Terminal Logs (All Events)</h2>
+      <div class="log-container" id="log-box">
+        <div class="log-line">[SYSTEM] HiveOS Initialized. Listening for events...</div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = 'http://localhost:8000/api';
+    
+    function fetchStatus() {
+      fetch(`${API_BASE}/manager/status`)
+        .then(r => r.json())
+        .then(data => {
+          document.getElementById('stat-orders').innerText = data.today_orders;
+          document.getElementById('stat-sessions').innerText = data.active_sessions;
+          document.getElementById('stat-alerts').innerText = data.pending_alerts;
+          if (data.gpu) {
+            document.getElementById('stat-gpu').innerText = `${data.gpu.utilization}% / ${data.gpu.memory_used}MB`;
+          }
+          if (data.ai) {
+            document.getElementById('stat-ai').innerText = `${data.ai.total_queries} 질의 / ${data.ai.total_tokens} 토큰`;
+          }
+        });
+    }
+
+    // Fetch initial status and refresh every 10 seconds
+    fetchStatus();
+    setInterval(fetchStatus, 10000);
+
+    const ws = new WebSocket('ws://localhost:8000/ws/storeos/events/');
+    ws.onmessage = (e) => {
+      const data = JSON.parse(e.data);
+      appendLog(data);
+      updateStats(data);
+    };
+
+    function appendLog(data) {
+      const box = document.getElementById('log-box');
+      const line = document.createElement('div');
+      line.className = 'log-line';
+      
+      const time = new Date().toLocaleTimeString();
+      let prefix = '[INFO]';
+      let content = JSON.stringify(data.data);
+      
+      if (data.type === 'manager_alert') {
+        prefix = '[ALERT]';
+        line.classList.add('alert');
+      } else if (data.type === 'device_update') {
+        prefix = '[DEVICE]';
+        line.classList.add('device');
+      } else if (data.type === 'customer_activity') {
+        prefix = '[CUSTOMER]';
+      }
+
+      line.innerText = `${time} ${prefix} ${data.type} — ${content}`;
+      box.appendChild(line);
+      box.scrollTop = box.scrollHeight;
+    }
+
+    function updateStats(data) {
+      if (data.type === 'order_confirmed') {
+        const el = document.getElementById('stat-orders');
+        el.innerText = parseInt(el.innerText) + 1;
+      }
+      if (data.type === 'manager_alert') {
+        const el = document.getElementById('stat-alerts');
+        el.innerText = parseInt(el.innerText) + 1;
+      }
+      if (data.type === 'announcement') {
+        // Assume alert handled
+        const el = document.getElementById('stat-alerts');
+        el.innerText = Math.max(0, parseInt(el.innerText) - 1);
+      }
+    }
+  </script>
+</body>
+</html>
